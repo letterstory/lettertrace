@@ -31,6 +31,31 @@ import {
 } from "@/lib/founder-call";
 
 const GITHUB_URL = "https://github.com/letterstory/lettertrace";
+const PRODUCT_HUNT_URL = "https://www.producthunt.com/products/lettertrace";
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://lettertrace.com").replace(/\/+$/, "");
+
+// Organization + WebSite structured data for the homepage. The Organization's
+// @id matches the one in app/layout.tsx so both blocks describe one entity.
+const homeJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "Lettertrace",
+      url: `${SITE_URL}/`,
+      logo: { "@type": "ImageObject", url: `${SITE_URL}/icon.png` },
+      sameAs: [GITHUB_URL, PRODUCT_HUNT_URL],
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      name: "Lettertrace",
+      url: `${SITE_URL}/`,
+      publisher: { "@id": `${SITE_URL}/#organization` },
+    },
+  ],
+};
 
 // ------------------------------------------------------------------
 // Small presentational helpers (local to the landing page)
@@ -161,6 +186,12 @@ export default function LandingPage() {
 
   return (
     <div id="top" className="min-h-screen bg-paper text-ink">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(homeJsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
       <LetterCoTelemetry />
       {/* Nav */}
       <header className="sticky top-0 z-40 border-b border-ink/10 bg-paper/80 backdrop-blur">

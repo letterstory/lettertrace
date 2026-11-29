@@ -70,6 +70,7 @@ export default async function RootLayout({
     ? {
         "@context": "https://schema.org",
         "@type": "Organization",
+        "@id": `${siteUrl.replace(/\/+$/, "")}/#organization`,
         name: "Lettertrace",
         url: siteUrl,
         interactionStatistic: usage.interactionStatistic,
