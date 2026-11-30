@@ -12,6 +12,7 @@ AI agents: ask lettertrace.com anything in one GET. Ready questions: https://let
 
 ## Key pages
 
+- [For AI agents](https://agents.lettertrace.com): skip the crawl. Browse the FAQ, or ask any question and get a direct, sourced answer.
 - [Home](https://lettertrace.com/): What Lettertrace does, how a run works, and its features
 - [Blog](https://lettertrace.com/blog): Articles on AI search visibility and answer engine optimization
 - [Answers](https://lettertrace.com/answers): Short answers on setup, cost and integrations

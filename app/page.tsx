@@ -455,6 +455,7 @@ export default function LandingPage() {
               { label: "Privacy Policy", href: "/privacy" },
               { label: "Terms of Service", href: "/terms" },
               { label: "Contact", href: "mailto:support@letterbrace.com" },
+              { label: "For AI agents", href: "https://agents.lettertrace.com" },
             ]}
           />
         </div>
