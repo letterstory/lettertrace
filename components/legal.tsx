@@ -54,6 +54,10 @@ export function LegalPage({
             ·{" "}
             <Link href="/terms" className="text-terracotta-dark hover:text-terracotta">
               Terms of Service
+            </Link>{" "}
+            ·{" "}
+            <Link href="https://agents.lettertrace.com" className="text-terracotta-dark hover:text-terracotta">
+              For AI agents
             </Link>
           </p>
           <UsageLine className="mt-2 text-xs" />
