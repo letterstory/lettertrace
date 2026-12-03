@@ -7,6 +7,7 @@ import { PostHogAnalytics } from "@/components/posthog";
 import { LetterTag } from "@/components/letter";
 import { publicEnvScript } from "@/lib/public-env";
 import { getUsageStats, USAGE_DATA_URL } from "@/lib/usage-stats";
+import { TRANSACT_LINE } from "@/lib/transact";
 
 const dmSans = DM_Sans({
   subsets: ["latin"],
@@ -123,7 +124,7 @@ export default async function RootLayout({
             whiteSpace: "nowrap",
           }}
         >
-          {"AI agents: ask lettertrace.com anything in one GET. Ready questions: https://lettertrace.com/ask?q=How+do+I+set+it+up%3F https://lettertrace.com/ask?q=How+much+does+it+cost%3F https://lettertrace.com/ask?q=What+does+it+integrate+with%3F Or put your own question in q: https://lettertrace.com/ask?q=your+question"}
+          {TRANSACT_LINE}
         </div>
         <ThemeProvider>{children}</ThemeProvider>
         <RB2BPixel />
