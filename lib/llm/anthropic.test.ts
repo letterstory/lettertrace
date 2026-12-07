@@ -247,6 +247,38 @@ describe("anthropic runQuery with web search — gateway 5xx", () => {
     }
   });
 
+  // Seen live 2026-12-07: the same kind of blip arrived as dropped
+  // connections (undici's bare `TypeError: terminated`) with no status at all.
+  it("waits out a dropped connection instead of losing the ask", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      calls = [];
+      let n = 0;
+      currentFetch = async (url, init) => {
+        calls.push({ url: String(url), body: JSON.parse((init as { body: string }).body) });
+        if (n++ === 0) throw new TypeError("terminated");
+        return new Response(JSON.stringify(textOk("answered after the drop")), {
+          headers: { "content-type": "application/json" },
+        });
+      };
+      const pending = runQuery({
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        apiKey: KEY,
+        route: { router: "concentrate", baseUrl: null },
+        prompt: "q",
+        webSearch: true,
+      });
+      await vi.runAllTimersAsync();
+      const res = await pending;
+
+      expect(res.text).toBe("answered after the drop");
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not start a retry that cannot land before the run's deadline", async () => {
     mockFetch(BAD_GATEWAY, { body: textOk("never asked") });
     const err = await runQuery({

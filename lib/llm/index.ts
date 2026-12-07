@@ -166,16 +166,31 @@ const GATEWAY_RETRY_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
 // search answers take tens of seconds), the same floor the Google path uses.
 const GATEWAY_MIN_RETRY_ATTEMPT_MS = 20_000;
 
-/** A server error worth asking again: the gateway or provider failed, not our request. */
+/**
+ * A failure worth asking again: the gateway or provider failed, not our request.
+ *
+ * That includes a dropped connection, which has no status at all. Seen live
+ * 2026-12-07: for about 30 seconds Concentrate cut connections mid-answer
+ * across OpenAI, Anthropic and Google routes at once, and undici surfaced each
+ * as a bare `TypeError: terminated` (or `fetch failed` before any response).
+ * The same blip the 5xx waits outlast, arriving as resets instead of 502s.
+ * A timeout is still not retried: that one is the model taking too long, which
+ * an identical retry would only repeat and re-bill.
+ */
 function isTransientServerError(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;
-  return typeof status === "number" && status >= 500;
+  if (typeof status === "number") return status >= 500;
+  if (err instanceof Anthropic.APIConnectionTimeoutError || err instanceof OpenAI.APIConnectionTimeoutError) {
+    return false;
+  }
+  if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) return true;
+  return err instanceof TypeError && /^(terminated|fetch failed)$/.test(err.message);
 }
 
 /**
- * Run `attempt`, retrying a 5xx after each wait in GATEWAY_RETRY_WAITS_MS while
- * the retry still fits before `deadlineMs`. Anything else (a 4xx, an empty or
- * incomplete answer, a timeout) is thrown at once: those are deterministic or
+ * Run `attempt`, retrying a 5xx or dropped connection after each wait in
+ * GATEWAY_RETRY_WAITS_MS while the retry still fits before `deadlineMs`.
+ * Anything else (a 4xx, an empty or incomplete answer, a timeout) is thrown at once: those are deterministic or
  * already billed, and asking again would only re-bill them.
  */
 async function retryServerErrors<T>(attempt: () => Promise<T>, deadlineMs: number | undefined): Promise<T> {

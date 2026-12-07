@@ -286,6 +286,51 @@ describe("openai runQuery with web search — transport", () => {
     }
   });
 
+  // Seen live 2026-12-07: Concentrate cut connections mid-answer for about 30
+  // seconds across every routed model, surfacing as a bare TypeError from
+  // undici with no status. Each one lost its ask.
+  it("waits out a dropped connection instead of losing the ask", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      calls = [];
+      let n = 0;
+      currentFetch = async (url, init) => {
+        calls.push({ url: String(url), body: JSON.parse((init as { body: string }).body) });
+        if (n++ === 0) throw new TypeError("terminated");
+        return new Response(JSON.stringify(responsesOk("answer")), {
+          headers: { "content-type": "application/json" },
+        });
+      };
+      const pending = runQuery({
+        provider: "openai",
+        model: "gpt-5.6-luna",
+        apiKey: KEY,
+        route: { router: "concentrate", baseUrl: null },
+        prompt: "q",
+        webSearch: true,
+      });
+      await vi.runAllTimersAsync();
+      const res = await pending;
+
+      expect(res.text).toBe("answer");
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a timeout", async () => {
+    calls = [];
+    currentFetch = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse((init as { body: string }).body) });
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    };
+    await runQuery({ provider: "openai", model: "gpt-4o", apiKey: KEY, prompt: "q", webSearch: true }).catch(
+      () => {},
+    );
+    expect(calls).toHaveLength(1);
+  });
+
   it("surfaces a 401 immediately as an invalid key", async () => {
     mockFetch({ status: 401, body: { error: { message: "bad key" } } });
     const err = await runQuery({
