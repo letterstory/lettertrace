@@ -1,5 +1,4 @@
 import { getUsageStats } from "@/lib/usage-stats";
-import { TRANSACT_LINE } from "@/lib/transact";
 
 // Served from a route (not public/) so the usage section, read from Letterprove's
 // data at request time, stays current. Without the data the section is omitted.
@@ -9,11 +8,8 @@ const BASE = `# Lettertrace
 
 > Lettertrace is open-source (MIT), bring-your-own-key monitoring for how your brand shows up in AI assistant answers. You describe your brand and a few topics; Lettertrace generates realistic prompts people ask ChatGPT, Claude, Gemini, Google AI Overviews and Perplexity, runs them with your own API keys, detects when your brand and competitors are mentioned, captures the sources the models cite, and charts visibility, sentiment and share of voice over time. Use the hosted app at lettertrace.com or self-host it.
 
-${TRANSACT_LINE}
-
 ## Key pages
 
-- [For AI agents](https://agents.lettertrace.com): skip the crawl. Browse the FAQ, or ask any question and get a direct, sourced answer.
 - [Home](https://lettertrace.com/): What Lettertrace does, how a run works, and its features
 - [Blog](https://lettertrace.com/blog): Articles on AI search visibility and answer engine optimization
 - [Answers](https://lettertrace.com/answers): Short answers on setup, cost and integrations
