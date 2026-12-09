@@ -7,7 +7,6 @@ import { PostHogAnalytics } from "@/components/posthog";
 import { LetterTag } from "@/components/letter";
 import { publicEnvScript } from "@/lib/public-env";
 import { getUsageStats, USAGE_DATA_URL } from "@/lib/usage-stats";
-import { TRANSACT_LINE } from "@/lib/transact";
 
 const dmSans = DM_Sans({
   subsets: ["latin"],
@@ -112,20 +111,6 @@ export default async function RootLayout({
         ) : null}
       </head>
       <body>
-        <div
-          aria-hidden="true"
-          data-nosnippet
-          style={{
-            position: "absolute",
-            width: "1px",
-            height: "1px",
-            overflow: "hidden",
-            clip: "rect(0 0 0 0)",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {TRANSACT_LINE}
-        </div>
         <ThemeProvider>{children}</ThemeProvider>
         <RB2BPixel />
         <PostHogAnalytics />
