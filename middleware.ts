@@ -1,6 +1,27 @@
 import { NextResponse, type NextRequest, type NextFetchEvent } from "next/server";
 import { updateSession } from "@/lib/supabase/middleware";
 import { reportAccess } from "@/lib/owned-access";
+import { handleAgentFront } from "./agent-front";
+
+// Authenticated / machine surfaces never go through ora Front: it reports the
+// path of every request it sees, and these must stay out of that (same rule as
+// the /blog-only telemetry below). The OAuth metadata must also stay ours.
+const PRIVATE_PREFIXES = [
+  "/dashboard",
+  "/admin",
+  "/auth",
+  "/api",
+  "/oauth",
+  "/login",
+  "/invite",
+  "/.well-known/oauth-authorization-server",
+];
+
+function isPrivatePath(pathname: string): boolean {
+  return PRIVATE_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(p + "/")
+  );
+}
 
 // Credentials that must never survive in a URL. Before the login form forced
 // POST, a submit that beat hydration sent them as a GET query string.
@@ -95,6 +116,15 @@ export async function middleware(request: NextRequest, event: NextFetchEvent) {
     const clean = request.nextUrl.clone();
     for (const p of leaked) clean.searchParams.delete(p);
     return NextResponse.redirect(clean, 303);
+  }
+
+  // ora Front: reports agent traffic and, once Agent Serving is on, serves
+  // agent-facing files (llms.txt, /ask, /mcp, markdown pages). Returns a
+  // response only when it handles the request. Runs after the credential
+  // strip above so a URL carrying credentials never reaches it.
+  if (!isPrivatePath(request.nextUrl.pathname)) {
+    const answer = await handleAgentFront(request, event);
+    if (answer) return answer;
   }
 
   // Owned-site access telemetry for the marketing blog. Middleware runs before
