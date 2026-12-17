@@ -1,6 +1,7 @@
 import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { decryptSecret } from "@/lib/crypto";
+import { checkRouterBaseUrl } from "@/lib/router-url";
 import { selectAll } from "@/lib/paging";
 import { memberProjectIds, projectAccessFilter } from "@/lib/project-access";
 import type {
@@ -175,6 +176,13 @@ export async function getDecryptedRouterKeys(
 
   const keys: DecryptedRouterKey[] = [];
   for (const row of rows) {
+    // Re-checked at use: a row saved before base URLs were restricted, or a
+    // host whose DNS has since moved to a private address, must not turn a
+    // monitored run into a request against our own network.
+    if (row.base_url) {
+      const checked = await checkRouterBaseUrl(row.base_url);
+      if (!checked.ok) continue;
+    }
     try {
       keys.push({
         router: row.router,
