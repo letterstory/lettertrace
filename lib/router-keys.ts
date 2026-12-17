@@ -5,6 +5,7 @@ import { ROUTER_LIST, parseRouterId, routerProviders, unknownRouterMessage } fro
 import { PROVIDERS } from "@/lib/models";
 import type { Provider, RouterId, RouterKeyPublic } from "@/lib/types";
 import { ENCRYPTION_UNAVAILABLE_MESSAGE } from "@/lib/provider-keys";
+import { checkRouterBaseUrl } from "@/lib/router-url";
 
 // ==================================================================
 // The single write path for LLM router (gateway) credentials.
@@ -115,27 +116,14 @@ export async function setRouterKey(
   const label =
     typeof input.label === "string" && input.label.trim().length > 0 ? input.label.trim() : null;
 
-  // A self-hosted deployment of a router. Rejected unless it is an https URL:
-  // this value becomes the base URL we send the user's key to, so a http:// or
-  // otherwise malformed value would leak the credential in plaintext or send it
-  // somewhere unintended.
+  // A self-hosted deployment of a router. This value becomes a URL our server
+  // sends the user's key to, at save time and on every run, so it must be https
+  // and resolve only to public addresses (see lib/router-url).
   let baseUrl: string | null = null;
   if (typeof input.baseUrl === "string" && input.baseUrl.trim().length > 0) {
-    const raw = input.baseUrl.trim();
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      return { ok: false, code: "invalid", message: "That base URL isn't a valid URL." };
-    }
-    if (parsed.protocol !== "https:") {
-      return {
-        ok: false,
-        code: "invalid",
-        message: "A router base URL must use https: your API key is sent to it.",
-      };
-    }
-    baseUrl = raw.replace(/\/+$/, "");
+    const checked = await checkRouterBaseUrl(input.baseUrl);
+    if (!checked.ok) return { ok: false, code: "invalid", message: checked.message };
+    baseUrl = checked.url;
   }
 
   const verification = await verifyRouterKey(router, key, baseUrl);
