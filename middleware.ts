@@ -31,9 +31,9 @@ const CREDENTIAL_PARAMS = ["password", "email"];
 // JavaScript and visits from AI answers; what it forwards is decided by Letter and updates on its
 // own. Never slows the page, and never sends cookies or credentials.
 type LetterRules = { v: number; ttl: number; all: boolean; ua: string; path: string; referer: string; query: string; headers: string[]; skip: string };
-const LETTER_KEY = "lv_pub_8fi1qwb4jj9rxu2m3123pd85";
+const LETTER_KEY = "lv_pub_pefo47h50n12mf6plpc0hkw7";
 const LETTER_ENDPOINT = "https://lettervisit.com/api/v1/agent-visit";
-const LETTER_RULES_URL = "https://app.letterstory.com/api/visitors/snippet-rules?kind=nextjs&k=lv_pub_8fi1qwb4jj9rxu2m3123pd85";
+const LETTER_RULES_URL = "https://app.letterstory.com/api/visitors/snippet-rules?kind=nextjs&k=lv_pub_pefo47h50n12mf6plpc0hkw7";
 const LETTER_DROP = new Set(["cookie","set-cookie","authorization","proxy-authorization","x-api-key","x-auth-token","x-csrf-token","x-vercel-oidc-token","cf-access-jwt-assertion"]);
 // Which requests to forward comes from Letter and refreshes on its own; these are the defaults
 // until the first refresh, and if it ever fails.
