@@ -42,6 +42,26 @@ describe("token rates", () => {
     process.env.RATE_OPENAI_USD_PER_MTOK = "not-a-number";
     expect(tokenRateUsd("openai", "gpt-4o")).toBeGreaterThan(0);
   });
+
+  it("treats a blank token-rate override as unset, not as free", () => {
+    // Number("") is 0, so an empty RATE_* line in a .env would price the engine
+    // at zero and the spend ceiling could never trip.
+    process.env.RATE_ANTHROPIC_USD_PER_MTOK = "";
+    expect(tokenRateUsd("anthropic", "claude-haiku-4-5")).toBe(5);
+    expect(
+      spendMicros({ provider: "anthropic", model: "claude-haiku-4-5", tokens: 1_000_000 }),
+    ).toBe(5_000_000);
+  });
+
+  it("treats a whitespace-only search-rate override as unset", () => {
+    process.env.RATE_SEARCH_USD = "   ";
+    expect(searchRateUsd()).toBe(0.01);
+  });
+
+  it("still honours an explicit zero token-rate override", () => {
+    process.env.RATE_ANTHROPIC_USD_PER_MTOK = "0";
+    expect(tokenRateUsd("anthropic", "claude-haiku-4-5")).toBe(0);
+  });
 });
 
 describe("spend", () => {
