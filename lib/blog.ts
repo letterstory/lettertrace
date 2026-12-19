@@ -70,21 +70,52 @@ async function fetchPublished(query: Record<string, string>): Promise<Response> 
   });
 }
 
+type PublishedPage = {
+  items?: PublishedArticle[];
+  articles?: PublishedArticle[];
+  data?: PublishedArticle[];
+  has_more?: boolean;
+  next_cursor?: string | null;
+};
+
+// Upper bound on cursor pages walked, so a misbehaving cursor can't loop forever.
+const MAX_PAGES = 50;
+
 /**
- * All published posts in the blog's collection, newest first. Returns `[]`
- * (never throws) when unconfigured or on API error, so the page renders an
- * empty state instead of crashing the build.
+ * All published posts in the blog's collection, newest first. The API pages by
+ * cursor (has_more / next_cursor), so every page is walked — otherwise posts
+ * past the first page never reach /blog or the sitemap. Only a slug is required
+ * to list a post: the list may omit the body, and /blog/[slug] fetches it via
+ * getPost. Returns what it has gathered (never throws) when unconfigured or on
+ * API error, so the page renders instead of crashing the build.
  */
 export async function listPosts(): Promise<PublishedArticle[]> {
   if (!isBlogConfigured()) return [];
+  const posts: PublishedArticle[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
   try {
-    const res = await fetchPublished({ collection_id: COLLECTION_ID, format: "html" });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { items?: PublishedArticle[] };
-    return (data.items ?? []).filter((p) => p.slug && p.content);
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const query: Record<string, string> = { collection_id: COLLECTION_ID, format: "html" };
+      if (cursor) query.cursor = cursor;
+      const res = await fetchPublished(query);
+      if (!res.ok) break;
+      const data = (await res.json()) as PublishedPage | PublishedArticle[];
+      const items = Array.isArray(data) ? data : (data.items ?? data.articles ?? data.data ?? []);
+      for (const p of items) {
+        if (!p?.slug || seen.has(p.slug)) continue;
+        if (p.collection_id && p.collection_id !== COLLECTION_ID) continue;
+        seen.add(p.slug);
+        posts.push(p);
+      }
+      const next = Array.isArray(data) ? null : data.has_more ? data.next_cursor : null;
+      if (!next || next === cursor) break;
+      cursor = next;
+    }
   } catch {
-    return [];
+    // Keep whatever pages were read before the failure.
   }
+  return posts;
 }
 
 /**
