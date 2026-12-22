@@ -1,0 +1,12 @@
+{
+  "strictness": 2,
+  "commentTypes": ["logic", "syntax"],
+  "autoReview": ["open", "push"],
+  "includeBranches": ["master"],
+  "ignorePatterns": "package-lock.json\n**/*.snap\n**/*.generated.*",
+  "statusCheck": true,
+  "autoApprove": {
+    "enabled": false
+  },
+  "instructions": "Skip formatting and style nits. Focus on correctness, Supabase/RLS security, and provider adapter edge cases."
+}
