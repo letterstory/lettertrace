@@ -209,36 +209,45 @@ function isInFlightHold(err: unknown): boolean {
   return /current in-flight requests/i.test(String(e.message ?? ""));
 }
 
-// Longest Retry-After we will honour, so an interactive call can't hang on one.
-const MAX_RETRY_AFTER_MS = 30_000;
+// How long one ask may keep waiting out a hold. A run has minutes, and needs
+// them: its 8 asks may only fit a few at a time, for several rounds of slow
+// answers. A call with no deadline is someone waiting on a 60s route.
+const HOLD_BUDGET_MS = 200_000;
+const HOLD_BUDGET_INTERACTIVE_MS = 40_000;
 
 function retryAfterMs(err: unknown): number {
   const headers = (err as { headers?: Record<string, string | null | undefined> } | null)?.headers;
-  const seconds = Number(headers?.["retry-after"]);
-  return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
+  return (retryAfterSec(headers?.["retry-after"]) ?? 0) * 1000;
 }
 
 /**
- * Run `attempt`, retrying a 5xx, dropped connection or in-flight hold after each wait in
- * GATEWAY_RETRY_WAITS_MS while the retry still fits before `deadlineMs`.
- * Anything else (any other 4xx, an empty or incomplete answer, a timeout) is thrown at once: those are deterministic or
- * already billed, and asking again would only re-bill them.
+ * Run `attempt`, retrying a 5xx or dropped connection after each wait in
+ * GATEWAY_RETRY_WAITS_MS while the retry still fits before `deadlineMs`. An
+ * in-flight hold repeats the last wait until its own budget above is spent.
+ * Anything else (any other 4xx, an empty or incomplete answer, a timeout) is
+ * thrown at once: those are deterministic or already billed, and asking again
+ * would only re-bill them.
  */
 async function retryServerErrors<T>(
   attempt: () => Promise<T>,
   deadlineMs: number | undefined,
   isRetryable: (err: unknown) => boolean = (err) => isTransientServerError(err) || isInFlightHold(err),
 ): Promise<T> {
+  const holdUntil =
+    deadlineMs === undefined
+      ? Date.now() + HOLD_BUDGET_INTERACTIVE_MS
+      : Math.min(deadlineMs, Date.now() + HOLD_BUDGET_MS);
   for (let i = 0; ; i++) {
     try {
       return await attempt();
     } catch (err) {
-      const ladderMs = GATEWAY_RETRY_WAITS_MS[i];
-      const waitMs = Math.max(ladderMs ?? 0, retryAfterMs(err));
+      const held = isInFlightHold(err);
+      const ladderMs = GATEWAY_RETRY_WAITS_MS[held ? Math.min(i, GATEWAY_RETRY_WAITS_MS.length - 1) : i];
+      const waitMs = held ? Math.max(ladderMs, retryAfterMs(err)) : ladderMs;
       if (
         !isRetryable(err) ||
-        ladderMs === undefined ||
-        !retryFitsDeadline(waitMs, GATEWAY_MIN_RETRY_ATTEMPT_MS, deadlineMs)
+        waitMs === undefined ||
+        !retryFitsDeadline(waitMs, GATEWAY_MIN_RETRY_ATTEMPT_MS, held ? holdUntil : deadlineMs)
       ) {
         throw err;
       }
@@ -1695,8 +1704,7 @@ interface PerplexityResponse {
 }
 
 /** Seconds from a Retry-After header, which may be a delta or an HTTP date. */
-function perplexityRetryAfterSec(res: Response): number | undefined {
-  const raw = res.headers.get("retry-after");
+function retryAfterSec(raw: string | null | undefined): number | undefined {
   if (!raw) return undefined;
   const secs = Number(raw);
   if (Number.isFinite(secs) && secs >= 0) return secs;
@@ -1736,7 +1744,7 @@ async function perplexityFetch(apiKey: string, body: unknown): Promise<Perplexit
         errBody.error?.message ??
           (typeof errBody.detail === "string" ? errBody.detail : undefined) ??
           `Perplexity API error (${res.status}).`,
-        perplexityRetryAfterSec(res),
+        retryAfterSec(res.headers.get("retry-after")),
       );
       if (!PERPLEXITY_RETRYABLE.has(res.status)) throw perr;
       lastErr = perr;

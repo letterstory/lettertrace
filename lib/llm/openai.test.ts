@@ -404,11 +404,11 @@ describe("OpenRouter in-flight budget 402", () => {
           });
         }
         inFlight++;
-        await new Promise((r) => setTimeout(r, 1_500));
+        await new Promise((r) => setTimeout(r, 20_000));
         inFlight--;
         return new Response(JSON.stringify(chatOk("answer")), { headers: { "content-type": "application/json" } });
       };
-      const pending = Promise.all(Array.from({ length: 8 }, () => ask()));
+      const pending = Promise.all(Array.from({ length: 8 }, () => ask({ deadlineMs: Date.now() + 600_000 })));
       await vi.runAllTimersAsync();
 
       expect((await pending).map((r) => r.text)).toEqual(Array(8).fill("answer"));
@@ -463,6 +463,22 @@ describe("OpenRouter in-flight budget 402", () => {
       const err = await ask().catch((e) => e);
       expect(err.status).toBe(402);
       expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("fails inside a 60s route when a call has no deadline and the hold never clears", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      mockFetch(HOLD);
+      const started = Date.now();
+      const pending = ask().catch((e) => ({ status: e.status, tookMs: Date.now() - started }));
+      await vi.runAllTimersAsync();
+      const failed = (await pending) as { status: number; tookMs: number };
+      expect(failed.status).toBe(402);
+      expect(failed.tookMs).toBeLessThan(40_000);
+      expect(calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
