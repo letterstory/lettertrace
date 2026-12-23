@@ -188,20 +188,56 @@ function isTransientServerError(err: unknown): boolean {
 }
 
 /**
- * Run `attempt`, retrying a 5xx or dropped connection after each wait in
+ * OpenRouter's "wait for your other requests" 402, as opposed to "out of credit".
+ *
+ * It holds an estimated cost for every running request against a fraction of
+ * the account's balance, and refuses, unbilled, whatever does not fit until
+ * the earlier ones settle. On a small balance our own 8-wide run is what fills
+ * it: on 2026-12-23 a run kept 3 of 22 answers because each refusal was treated
+ * as final. Its other 402s (balance or key limit spent, one request larger than
+ * the whole budget) do not clear by waiting and must keep failing at once.
+ * https://openrouter.ai/docs/api_reference/limits#in-flight-spending-budget
+ */
+function isInFlightHold(err: unknown): boolean {
+  const e = err as { status?: unknown; message?: unknown; error?: unknown } | null;
+  if (e?.status !== 402) return false;
+  // The OpenAI SDK unwraps the body's `error`; the Anthropic SDK keeps the body.
+  type Detail = { metadata?: { limit_source?: unknown } };
+  const body = e.error as (Detail & { error?: Detail }) | undefined;
+  const source = body?.metadata?.limit_source ?? body?.error?.metadata?.limit_source;
+  if (source !== undefined) return source === "openrouter_in_flight_budget";
+  return /current in-flight requests/i.test(String(e.message ?? ""));
+}
+
+// Longest Retry-After we will honour, so an interactive call can't hang on one.
+const MAX_RETRY_AFTER_MS = 30_000;
+
+function retryAfterMs(err: unknown): number {
+  const headers = (err as { headers?: Record<string, string | null | undefined> } | null)?.headers;
+  const seconds = Number(headers?.["retry-after"]);
+  return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
+}
+
+/**
+ * Run `attempt`, retrying a 5xx, dropped connection or in-flight hold after each wait in
  * GATEWAY_RETRY_WAITS_MS while the retry still fits before `deadlineMs`.
- * Anything else (a 4xx, an empty or incomplete answer, a timeout) is thrown at once: those are deterministic or
+ * Anything else (any other 4xx, an empty or incomplete answer, a timeout) is thrown at once: those are deterministic or
  * already billed, and asking again would only re-bill them.
  */
-async function retryServerErrors<T>(attempt: () => Promise<T>, deadlineMs: number | undefined): Promise<T> {
+async function retryServerErrors<T>(
+  attempt: () => Promise<T>,
+  deadlineMs: number | undefined,
+  isRetryable: (err: unknown) => boolean = (err) => isTransientServerError(err) || isInFlightHold(err),
+): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await attempt();
     } catch (err) {
-      const waitMs = GATEWAY_RETRY_WAITS_MS[i];
+      const ladderMs = GATEWAY_RETRY_WAITS_MS[i];
+      const waitMs = Math.max(ladderMs ?? 0, retryAfterMs(err));
       if (
-        !isTransientServerError(err) ||
-        waitMs === undefined ||
+        !isRetryable(err) ||
+        ladderMs === undefined ||
         !retryFitsDeadline(waitMs, GATEWAY_MIN_RETRY_ATTEMPT_MS, deadlineMs)
       ) {
         throw err;
@@ -502,9 +538,15 @@ async function utilityChat(
 ): Promise<ChatResult> {
   if (opts.route) {
     const plan = planRoute(opts.route, opts.provider, model, { webSearch: false });
-    return plan.shape === "anthropic"
-      ? anthropicChat(opts.apiKey, model, system, user, maxTokens, plan)
-      : openaiChat(opts.apiKey, model, system, user, maxTokens, json, plan);
+    // Only the hold: the SDK's own ladder already retries this call's 5xxs.
+    return retryServerErrors(
+      () =>
+        plan.shape === "anthropic"
+          ? anthropicChat(opts.apiKey, model, system, user, maxTokens, plan)
+          : openaiChat(opts.apiKey, model, system, user, maxTokens, json, plan),
+      opts.deadlineMs,
+      isInFlightHold,
+    );
   }
   switch (opts.provider) {
     case "anthropic":
@@ -778,8 +820,11 @@ async function answerQuery(
     if (plan.shape === "anthropic") {
       return webSearch
         ? anthropicWebSearch(opts.apiKey, opts.model, opts.prompt, plan, opts.deadlineMs)
-        : anthropicChat(opts.apiKey, opts.model, undefined, opts.prompt, ANSWER_MAX_TOKENS, plan)
-            .then((res) => ({ ...res, sources: [] }));
+        : retryServerErrors(
+            () => anthropicChat(opts.apiKey, opts.model, undefined, opts.prompt, ANSWER_MAX_TOKENS, plan),
+            opts.deadlineMs,
+            isInFlightHold,
+          ).then((res) => ({ ...res, sources: [] }));
     }
     // The Responses API path with a forced web-search tool: OpenAI, and Gemini
     // via Concentrate (openaiWebSearch picks the right tool per slug). Same
@@ -789,7 +834,11 @@ async function answerQuery(
     }
     // Otherwise chat-completions: nothing was asked to be grounded, so there is
     // no forcing to preserve and the simpler endpoint is the right one.
-    return gatewayQuery(opts.apiKey, opts.prompt, plan, webSearch);
+    return retryServerErrors(
+      () => gatewayQuery(opts.apiKey, opts.prompt, plan, webSearch),
+      opts.deadlineMs,
+      isInFlightHold,
+    );
   }
 
   // Google's answer path handles its own grounding (and forces it for the AI
