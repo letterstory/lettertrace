@@ -15,6 +15,7 @@ const PRIVATE_PREFIXES = [
   "/login",
   "/invite",
   "/.well-known/oauth-authorization-server",
+  "/.well-known/oauth-protected-resource",
 ];
 
 function isPrivatePath(pathname: string): boolean {

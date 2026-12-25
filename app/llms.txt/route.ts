@@ -17,6 +17,15 @@ const BASE = `# Lettertrace
 - [Source code on GitHub](https://github.com/letterstory/lettertrace): Self-hosting guide, docs and MIT-licensed code
 - [Privacy policy](https://lettertrace.com/privacy)
 - [Terms of service](https://lettertrace.com/terms)
+
+## Use Lettertrace programmatically
+
+All three need a Lettertrace account. An anonymous request is refused.
+
+- REST API, \`https://lettertrace.com/api/v1\`: organizations (\`/projects\`), prompts, competitors, runs and reports. Send \`Authorization: Bearer lt_live_...\`; create the key in Settings, under API & MCP access.
+- MCP server, \`https://lettertrace.com/api/mcp/mcp\` (Streamable HTTP, same bearer key). Tools: \`list_projects\`, \`list_runs\`, \`get_share_of_voice_report\`, \`trigger_run\`, \`list_activity\`.
+- [Command-line client](https://www.npmjs.com/package/lettertrace): \`npx lettertrace help\`. Signs in through the browser; needs Node.js 20 or newer.
+- [API and MCP documentation](https://github.com/letterstory/lettertrace#programmatic-access-rest-api--mcp)
 `;
 
 export async function GET() {
