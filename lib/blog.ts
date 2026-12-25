@@ -79,10 +79,21 @@ export async function listPosts(): Promise<PublishedArticle[]> {
   if (!isBlogConfigured()) return [];
   try {
     const res = await fetchPublished({ collection_id: COLLECTION_ID, format: "html" });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      // The page shows an empty state either way, so say why in the logs.
+      console.error(`[blog] published posts request failed: HTTP ${res.status}`);
+      return [];
+    }
     const data = (await res.json()) as { items?: PublishedArticle[] };
-    return (data.items ?? []).filter((p) => p.slug && p.content);
-  } catch {
+    const posts = (data.items ?? []).filter((p) => p.slug && p.content);
+    if (posts.length === 0) {
+      console.error(
+        `[blog] no posts: the API returned ${data.items?.length ?? 0} items for the blog collection`,
+      );
+    }
+    return posts;
+  } catch (err) {
+    console.error("[blog] published posts request threw:", err);
     return [];
   }
 }
