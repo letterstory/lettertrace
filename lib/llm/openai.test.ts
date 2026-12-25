@@ -366,3 +366,126 @@ describe("openai runQuery without web search — chat completions", () => {
     expect(res.sources).toEqual([]);
   });
 });
+
+// Seen live 2026-12-23: a run on a small OpenRouter balance kept 3 of 22 answers.
+// OpenRouter refuses what doesn't fit beside the requests already in flight and
+// says to retry once they settle; each refusal was treated as final.
+describe("OpenRouter in-flight budget 402", () => {
+  const refusal = (limit_source: string, message: string) => ({
+    status: 402,
+    body: { error: { code: 402, message, metadata: { limit_source } } },
+  });
+  const HOLD = refusal(
+    "openrouter_in_flight_budget",
+    "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+  );
+  const ask = (over: Partial<Parameters<typeof runQuery>[0]> = {}) =>
+    runQuery({
+      provider: "openai",
+      model: "gpt-5.6-luna",
+      apiKey: KEY,
+      route: { router: "openrouter", baseUrl: null },
+      prompt: "q",
+      webSearch: false,
+      ...over,
+    });
+
+  it("answers a whole 8-wide wave when the budget only fits three at once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      let inFlight = 0;
+      let refused = 0;
+      currentFetch = async () => {
+        if (inFlight >= 3) {
+          refused++;
+          return new Response(JSON.stringify(HOLD.body), {
+            status: 402,
+            headers: { "content-type": "application/json", "retry-after": "1" },
+          });
+        }
+        inFlight++;
+        await new Promise((r) => setTimeout(r, 20_000));
+        inFlight--;
+        return new Response(JSON.stringify(chatOk("answer")), { headers: { "content-type": "application/json" } });
+      };
+      const pending = Promise.all(Array.from({ length: 8 }, () => ask({ deadlineMs: Date.now() + 600_000 })));
+      await vi.runAllTimersAsync();
+
+      expect((await pending).map((r) => r.text)).toEqual(Array(8).fill("answer"));
+      expect(refused).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits as long as Retry-After asks", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      const at: number[] = [];
+      currentFetch = async () => {
+        at.push(Date.now());
+        const held = at.length === 1;
+        return new Response(JSON.stringify(held ? HOLD.body : chatOk("answer")), {
+          status: held ? 402 : 200,
+          headers: { "content-type": "application/json", ...(held ? { "retry-after": "12" } : {}) },
+        });
+      };
+      const pending = ask();
+      await vi.runAllTimersAsync();
+      await pending;
+
+      expect(at[1] - at[0]).toBeGreaterThanOrEqual(12_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers a Claude answer too, grounded or not", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      for (const webSearch of [true, false]) {
+        mockFetch(HOLD, {
+          body: { content: [{ type: "text", text: "answer" }], usage: { input_tokens: 1, output_tokens: 1 } },
+        });
+        const pending = ask({ provider: "anthropic", model: "claude-sonnet-4-5", webSearch });
+        await vi.runAllTimersAsync();
+        expect((await pending).text).toBe("answer");
+        expect(calls).toHaveLength(2);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still fails at once when the credit is really gone", async () => {
+    for (const source of ["openrouter_credits", "openrouter_key_limit"]) {
+      mockFetch(refusal(source, "Insufficient credits"));
+      const err = await ask().catch((e) => e);
+      expect(err.status).toBe(402);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("fails inside a 60s route when a call has no deadline and the hold never clears", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      mockFetch(HOLD);
+      const started = Date.now();
+      const pending = ask().catch((e) => ({ status: e.status, tookMs: Date.now() - started }));
+      await vi.runAllTimersAsync();
+      const failed = (await pending) as { status: number; tookMs: number };
+      expect(failed.status).toBe(402);
+      expect(failed.tookMs).toBeLessThan(40_000);
+      expect(calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up rather than sleep past the run's deadline", async () => {
+    mockFetch(HOLD);
+    const err = await ask({ deadlineMs: Date.now() + 5_000 }).catch((e) => e);
+    expect(err.status).toBe(402);
+    expect(calls).toHaveLength(1);
+  });
+});
