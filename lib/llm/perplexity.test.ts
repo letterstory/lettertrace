@@ -8,6 +8,8 @@ import {
   humanError,
   stripReasoning,
   perplexitySources,
+  perplexityAgentModel,
+  perplexityAgentText,
   PerplexityAPIError,
 } from "./index";
 import { PROVIDERS } from "@/lib/models";
@@ -28,6 +30,7 @@ import { PROVIDERS } from "@/lib/models";
 
 const KEY = "pplx-test-key";
 const API_URL = "https://api.perplexity.ai/v1/sonar";
+const AGENT_URL = "https://api.perplexity.ai/v1/agent";
 
 function ok(
   content: string,
@@ -46,6 +49,30 @@ function ok(
     ],
     ...(extra.search_results ? { search_results: extra.search_results } : {}),
     ...(extra.citations ? { citations: extra.citations } : {}),
+    usage: extra.usage ?? { total_tokens: 42 },
+  };
+}
+
+/** An Agent API response: the answer as a message item, the sources as a search_results item. */
+function agent(
+  content: string,
+  extra: {
+    search_results?: { title?: string; url?: string; snippet?: string }[];
+    usage?: Record<string, number>;
+  } = {},
+) {
+  return {
+    id: "x",
+    status: "completed",
+    output: [
+      ...(extra.search_results ? [{ type: "search_results", results: extra.search_results }] : []),
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: content, annotations: [] }],
+      },
+    ],
     usage: extra.usage ?? { total_tokens: 42 },
   };
 }
@@ -87,26 +114,29 @@ afterEach(() => {
 // --- Request construction -------------------------------------------------
 
 describe("perplexity runQuery — request shape", () => {
-  it("posts to the canonical /v1/sonar endpoint with a bearer key", async () => {
-    mockFetch(jsonResponse(ok("hi")));
+  // Sonar Chat Completions support ended 2026-09-27; its reformulated answers
+  // stopped carrying sources, so monitored answers go to the Agent API.
+  it("posts a monitored answer to the Agent API with a bearer key", async () => {
+    mockFetch(jsonResponse(agent("hi")));
     await runQuery({ provider: "perplexity", model: "sonar-pro", apiKey: KEY, prompt: "q" });
-    expect(fetchMock.mock.calls[0][0]).toBe(API_URL);
+    expect(fetchMock.mock.calls[0][0]).toBe(AGENT_URL);
     expect(sentHeaders().authorization).toBe(`Bearer ${KEY}`);
   });
 
-  it("sends the prompt as a user message with the chosen model", async () => {
-    mockFetch(jsonResponse(ok("hi")));
+  it("sends the prompt as the input, with the chosen model and web search", async () => {
+    mockFetch(jsonResponse(agent("hi")));
     await runQuery({ provider: "perplexity", model: "sonar-pro", apiKey: KEY, prompt: "best cdn?" });
     const body = sentBody();
-    expect(body.model).toBe("sonar-pro");
-    expect(body.messages).toEqual([{ role: "user", content: "best cdn?" }]);
+    expect(body.model).toBe("perplexity/sonar-pro");
+    expect(body.input).toBe("best cdn?");
+    expect(body.tools).toEqual([{ type: "web_search" }]);
   });
 
   // The decision this locks in: Perplexity is a search engine, so an ungrounded
   // Sonar answer doesn't correspond to anything a real user ever sees. The
   // project's web-search toggle deliberately does not reach it.
   it("always searches, even when the project has web search off", async () => {
-    mockFetch(jsonResponse(ok("hi")));
+    mockFetch(jsonResponse(agent("hi")));
     await runQuery({
       provider: "perplexity",
       model: "sonar-pro",
@@ -115,6 +145,7 @@ describe("perplexity runQuery — request shape", () => {
       webSearch: false,
     });
     expect(sentBody().disable_search).toBeUndefined();
+    expect(sentBody().tools).toEqual([{ type: "web_search" }]);
   });
 
   // The mirror of the above: utility calls reason over text we supply. Letting
@@ -143,7 +174,7 @@ describe("perplexity runQuery — request shape", () => {
   });
 
   it("bounds each attempt with an abort signal so a call can't hang", async () => {
-    mockFetch(jsonResponse(ok("hi")));
+    mockFetch(jsonResponse(agent("hi")));
     await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
@@ -169,7 +200,7 @@ describe("chain-of-thought stripping", () => {
   // The measurement bug this prevents: deliberation naming a brand the answer
   // never recommends would be stored as the response and counted as a mention.
   it("strips reasoning before the answer is returned from runQuery", async () => {
-    mockFetch(jsonResponse(ok("<think>The user may mean Akamai.</think>Fastly leads.")));
+    mockFetch(jsonResponse(agent("<think>The user may mean Akamai.</think>Fastly leads.")));
     const res = await runQuery({
       provider: "perplexity",
       model: "sonar-reasoning-pro",
@@ -227,7 +258,7 @@ describe("perplexity sources", () => {
   it("attaches sources to a monitored answer", async () => {
     mockFetch(
       jsonResponse(
-        ok("Fastly and Cloudflare.", {
+        agent("Fastly and Cloudflare.", {
           search_results: [{ title: "t", url: "https://cloudflare.com/x", snippet: "s" }],
         }),
       ),
@@ -242,23 +273,110 @@ describe("perplexity sources", () => {
 
 describe("perplexity token accounting", () => {
   it("uses total_tokens when present", async () => {
-    mockFetch(jsonResponse(ok("hi", { usage: { total_tokens: 123 } })));
+    mockFetch(jsonResponse(agent("hi", { usage: { total_tokens: 123 } })));
     const res = await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     expect(res.tokens).toBe(123);
   });
 
+  it("adds input and output tokens when the Agent API gives no total", async () => {
+    mockFetch(jsonResponse(agent("hi", { usage: { input_tokens: 10, output_tokens: 20 } })));
+    const res = await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
+    expect(res.tokens).toBe(30);
+  });
+
   // citation_tokens and reasoning_tokens are billed but are NOT part of
   // completion_tokens, so a fallback that omits them under-meters the trial.
-  it("adds citation and reasoning tokens in the fallback", async () => {
+  it("adds citation and reasoning tokens on /v1/sonar", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     mockFetch(
+      jsonResponse({ error: { message: "unknown model" } }, 400),
       jsonResponse(
         ok("hi", {
+          search_results: [{ url: "https://a.com/1" }],
           usage: { prompt_tokens: 10, completion_tokens: 20, citation_tokens: 30, reasoning_tokens: 40 },
         }),
       ),
     );
     const res = await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     expect(res.tokens).toBe(100);
+    warn.mockRestore();
+  });
+});
+
+// --- The move to the Agent API --------------------------------------------
+
+describe("perplexity Agent API", () => {
+  it("reads the sources from the search_results output item", async () => {
+    mockFetch(
+      jsonResponse(
+        agent("Fastly and Cloudflare [1].", {
+          search_results: [{ title: "t", url: "https://www.cloudflare.com/x", snippet: "s" }],
+        }),
+      ),
+    );
+    const res = await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
+    expect(res.text).toBe("Fastly and Cloudflare [1].");
+    expect(res.sources.map((s) => s.domain)).toEqual(["cloudflare.com"]);
+  });
+
+  it("falls back to /v1/sonar when the Agent API refuses the model, keeping the answer and its sources", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockFetch(
+      jsonResponse({ error: { message: "unknown model" } }, 400),
+      jsonResponse(ok("Fastly.", { search_results: [{ url: "https://fastly.com/a" }] })),
+    );
+    const res = await runQuery({ provider: "perplexity", model: "sonar-deep", apiKey: KEY, prompt: "q" });
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([AGENT_URL, API_URL]);
+    expect(res.text).toBe("Fastly.");
+    expect(res.sources.map((s) => s.domain)).toEqual(["fastly.com"]);
+    warn.mockRestore();
+  });
+
+  it("does not start the fallback once the run's deadline has passed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const realNow = Date.now;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        // The refusal lands after the deadline.
+        Date.now = () => realNow() + 10_000;
+        return jsonResponse({ error: { message: "unknown model" } }, 400);
+      }),
+    );
+    try {
+      await expect(
+        runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q", deadlineMs: realNow() + 5_000 }),
+      ).rejects.toThrow();
+      expect(calls).toBe(1);
+    } finally {
+      Date.now = realNow;
+      warn.mockRestore();
+    }
+  });
+
+  it("does not fall back on a bad key", async () => {
+    mockFetch(jsonResponse({ error: { message: "bad key" } }, 401));
+    await expect(
+      runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" }),
+    ).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so in the logs when a grounded answer has no sources", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockFetch(jsonResponse(agent("An answer [1].")));
+    await runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/no sources/));
+    warn.mockRestore();
+  });
+
+  it("maps Sonar model names and reads the answer from output_text or message items", () => {
+    expect(perplexityAgentModel("sonar")).toBe("perplexity/sonar");
+    expect(perplexityAgentModel("perplexity/sonar-pro")).toBe("perplexity/sonar-pro");
+    expect(perplexityAgentText({ output_text: "whole" } as never)).toBe("whole");
+    expect(perplexityAgentText(agent("from items") as never)).toBe("from items");
   });
 });
 
@@ -268,29 +386,29 @@ describe("perplexity 200-but-unusable responses", () => {
   // Every one of these is silent: the call succeeds, the stored response is
   // empty, and the run reports "brand not mentioned" for a question that was
   // never answered. Failing the call lets the engine record the real reason.
-  it("fails a 200 with no choices", async () => {
+  it("fails a 200 with no output", async () => {
     mockFetch(jsonResponse({ id: "x", usage: { total_tokens: 9 } }));
     await expect(
       runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" }),
-    ).rejects.toThrow(/no choices/i);
+    ).rejects.toThrow(/no answer/i);
   });
 
   it("fails a 200 whose answer is empty", async () => {
-    mockFetch(jsonResponse(ok("   ")));
+    mockFetch(jsonResponse(agent("   ")));
     await expect(
       runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" }),
     ).rejects.toThrow(/empty answer/i);
   });
 
   it("fails when a reasoning model spent the whole budget thinking", async () => {
-    mockFetch(jsonResponse(ok("<think>still deliberating…</think>")));
+    mockFetch(jsonResponse(agent("<think>still deliberating…</think>")));
     await expect(
       runQuery({ provider: "perplexity", model: "sonar-reasoning-pro", apiKey: KEY, prompt: "q" }),
     ).rejects.toThrow(/empty answer/i);
   });
 
   it("does not retry an unusable 200 — the tokens are already spent", async () => {
-    mockFetch(jsonResponse(ok("")));
+    mockFetch(jsonResponse(agent("")));
     await expect(
       runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" }),
     ).rejects.toThrow();
@@ -311,7 +429,7 @@ describe("perplexity HTTP errors", () => {
 
   it("recovers when a transient 503 is followed by a success", async () => {
     vi.useFakeTimers();
-    mockFetch(jsonResponse({ error: { message: "busy" } }, 503), jsonResponse(ok("hi")));
+    mockFetch(jsonResponse({ error: { message: "busy" } }, 503), jsonResponse(agent("hi")));
     const p = runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     await vi.runAllTimersAsync();
     await expect(p).resolves.toMatchObject({ text: "hi" });
@@ -324,7 +442,7 @@ describe("perplexity HTTP errors", () => {
     vi.useFakeTimers();
     mockFetch(
       jsonResponse({ error: { message: "slow down" } }, 429, { "retry-after": "12" }),
-      jsonResponse(ok("hi")),
+      jsonResponse(agent("hi")),
     );
     const p = runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     await vi.advanceTimersByTimeAsync(2_000);
@@ -340,7 +458,7 @@ describe("perplexity HTTP errors", () => {
     vi.useFakeTimers();
     mockFetch(
       jsonResponse({ error: { message: "Request rate limit exceeded" } }, 429, { "retry-after": "60" }),
-      jsonResponse(ok("hi")),
+      jsonResponse(agent("hi")),
     );
     const p = runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     await vi.advanceTimersByTimeAsync(50_000);
@@ -363,7 +481,7 @@ describe("perplexity HTTP errors", () => {
   it("accepts an HTTP-date Retry-After", async () => {
     vi.useFakeTimers();
     const when = new Date(Date.now() + 10_000).toUTCString();
-    mockFetch(jsonResponse({ error: { message: "wait" } }, 429, { "retry-after": when }), jsonResponse(ok("hi")));
+    mockFetch(jsonResponse({ error: { message: "wait" } }, 429, { "retry-after": when }), jsonResponse(agent("hi")));
     const p = runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -376,7 +494,7 @@ describe("perplexity HTTP errors", () => {
     let calls = 0;
     fetchMock = vi.fn(async () => {
       if (++calls === 1) throw new TypeError("fetch failed");
-      return jsonResponse(ok("hi"));
+      return jsonResponse(agent("hi"));
     });
     vi.stubGlobal("fetch", fetchMock);
     const p = runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q" });
