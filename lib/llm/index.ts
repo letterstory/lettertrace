@@ -1647,6 +1647,13 @@ async function googleRunQuery(
 // ==================================================================
 
 const PERPLEXITY_API_URL = "https://api.perplexity.ai/v1/sonar";
+// Sonar Chat Completions support ended on 2026-09-27: /v1/sonar requests are
+// reformulated as Agent API requests, and their sources stopped arriving where
+// this adapter read them (every grounded answer since stored with none). The
+// monitored answers go to the Agent API itself, whose sources come back as an
+// `output` item of type "search_results"; /v1/sonar stays for the utility calls
+// and as the fallback if the Agent API refuses a model.
+const PERPLEXITY_AGENT_URL = "https://api.perplexity.ai/v1/agent";
 const PERPLEXITY_TIMEOUT_MS = 60_000;
 const PERPLEXITY_MAX_ATTEMPTS = 4;
 const PERPLEXITY_RETRYABLE = new Set([429, 500, 502, 503, 504]);
@@ -1686,8 +1693,20 @@ interface PerplexitySearchResult {
   date?: string;
 }
 
+/** One item of an Agent API response's `output`: the answer, or its sources. */
+interface PerplexityOutputItem {
+  type?: string;
+  role?: string;
+  content?: { type?: string; text?: string }[];
+  results?: PerplexitySearchResult[];
+}
+
 interface PerplexityResponse {
   choices?: { message?: { content?: string }; finish_reason?: string }[];
+  /** The Agent API's answer and sources, as typed items. */
+  output?: PerplexityOutputItem[];
+  /** The Agent API's answer text, when the response carries it whole. */
+  output_text?: string;
   /** Newer, richer source list. */
   search_results?: PerplexitySearchResult[];
   /** Older field: bare URLs. Kept as a fallback. */
@@ -1698,6 +1717,8 @@ interface PerplexityResponse {
     total_tokens?: number;
     citation_tokens?: number;
     reasoning_tokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
   };
   error?: { message?: string; type?: string };
   detail?: unknown;
@@ -1713,12 +1734,16 @@ function retryAfterSec(raw: string | null | undefined): number | undefined {
   return undefined;
 }
 
-async function perplexityFetch(apiKey: string, body: unknown): Promise<PerplexityResponse> {
+async function perplexityFetch(
+  apiKey: string,
+  body: unknown,
+  url: string = PERPLEXITY_API_URL,
+): Promise<PerplexityResponse> {
   let lastErr: unknown;
   let sleptMs = 0;
   for (let attempt = 0; attempt < PERPLEXITY_MAX_ATTEMPTS; attempt++) {
     try {
-      const res = await fetch(PERPLEXITY_API_URL, {
+      const res = await fetch(url, {
         method: "POST",
         headers: {
           authorization: `Bearer ${apiKey}`,
@@ -1729,12 +1754,14 @@ async function perplexityFetch(apiKey: string, body: unknown): Promise<Perplexit
       });
       if (res.ok) {
         const data = (await res.json()) as PerplexityResponse;
-        const sent = body as { model?: unknown; disable_search?: unknown };
+        const sent = body as { model?: unknown; disable_search?: unknown; tools?: unknown };
         recordLlmCall(data, {
           provider: "perplexity",
-          model: typeof sent.model === "string" ? sent.model : "sonar",
+          // The Sonar name on both endpoints ("perplexity/sonar" is "sonar"), so
+          // spend reads one model across the move to the Agent API.
+          model: typeof sent.model === "string" ? sent.model.replace(/^perplexity\//, "") : "sonar",
           routed: false,
-          searched: sent.disable_search !== true,
+          searched: url === PERPLEXITY_AGENT_URL ? Array.isArray(sent.tools) : sent.disable_search !== true,
         });
         return data;
       }
@@ -1786,7 +1813,13 @@ export function perplexitySources(data: PerplexityResponse): CitedSource[] {
     seen.add(safe.url);
     out.push(safe);
   };
-  for (const r of data.search_results ?? []) {
+  // The Agent API's sources (an output item of type "search_results"), then
+  // Sonar's top-level list: whichever shape the response came back in.
+  const results = [
+    ...(data.output ?? []).flatMap((item) => (item?.type === "search_results" ? (item.results ?? []) : [])),
+    ...(data.search_results ?? []),
+  ];
+  for (const r of results) {
     if (typeof r?.url === "string") push(r.url, r.title ?? null, r.snippet ?? null);
   }
   // Older responses carry only `citations`; don't lose sources on those.
@@ -1866,20 +1899,85 @@ async function perplexityChat(
   return { text, tokens };
 }
 
+/** The Agent API's model id for a Sonar model ("sonar" is "perplexity/sonar"). */
+export function perplexityAgentModel(model: string): string {
+  return model.includes("/") ? model : `perplexity/${model}`;
+}
+
+/** Pure: an Agent API response's answer text, from `output_text` or its message items. */
+export function perplexityAgentText(data: PerplexityResponse): string {
+  if (typeof data.output_text === "string" && data.output_text.trim()) return data.output_text;
+  return (data.output ?? [])
+    .filter((item) => item?.type === "message")
+    .flatMap((item) => item.content ?? [])
+    .map((c) => (typeof c?.text === "string" ? c.text : ""))
+    .join("")
+    .trim();
+}
+
+/** A grounded answer from the Agent API, with web search on. */
+async function perplexityAgentQuery(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<{ text: string; tokens: number; data: PerplexityResponse }> {
+  const data = await perplexityFetch(
+    apiKey,
+    {
+      model: perplexityAgentModel(model),
+      input: prompt,
+      tools: [{ type: "web_search" }],
+      max_output_tokens: ANSWER_MAX_TOKENS,
+    },
+    PERPLEXITY_AGENT_URL,
+  );
+  // A 200 with nothing usable in it fails, as on /v1/sonar: stored empty, it
+  // would read as "brand not mentioned" for a question never answered.
+  if (!data.output?.length && typeof data.output_text !== "string") {
+    throw new Error("Perplexity returned no answer (the response contained no output).");
+  }
+  const text = stripReasoning(perplexityAgentText(data));
+  const usage = data.usage;
+  const tokens =
+    usage?.total_tokens ?? (usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0);
+  if (!text) throw new Error("Perplexity returned an empty answer.");
+  return { text, tokens, data };
+}
+
 async function perplexityRunQuery(
   apiKey: string,
   model: string,
   prompt: string,
 ): Promise<QueryResult> {
-  // No webSearch branch. Perplexity is a search engine — `disable_search: true`
-  // exists, but an ungrounded Sonar answer doesn't correspond to anything a real
-  // user of Perplexity ever sees, so measuring it would describe a product that
-  // isn't the one being monitored. Always grounded, like Google AI Overviews.
-  const { text, tokens, data } = await perplexityGenerate(apiKey, model, prompt, {
-    maxTokens: ANSWER_MAX_TOKENS,
-    search: true,
-  });
-  return { text, tokens, sources: perplexitySources(data) };
+  // No webSearch branch. Perplexity is a search engine — an ungrounded Sonar
+  // answer doesn't correspond to anything a real user of Perplexity ever sees,
+  // so measuring it would describe a product that isn't the one being
+  // monitored. Always grounded, like Google AI Overviews.
+  //
+  // The Agent API first (Sonar's sources stopped arriving after 2026-09-27);
+  // /v1/sonar if it refuses the request outright (a model it doesn't serve), so
+  // a run never loses its answer to the move. Auth and rate limits aren't
+  // refusals of the request: they surface as they always did.
+  let answer: { text: string; tokens: number; data: PerplexityResponse };
+  try {
+    answer = await perplexityAgentQuery(apiKey, model, prompt);
+  } catch (err) {
+    const refused =
+      err instanceof PerplexityAPIError && [400, 404, 405, 422].includes(err.status);
+    if (!refused) throw err;
+    console.warn(`[perplexity] Agent API refused ${model} (${err.status}); falling back to /v1/sonar: ${err.message}`);
+    answer = await perplexityGenerate(apiKey, model, prompt, {
+      maxTokens: ANSWER_MAX_TOKENS,
+      search: true,
+    });
+  }
+  const sources = perplexitySources(answer.data);
+  // A grounded answer with no sources is how this broke silently once (every
+  // answer for three months). Say so in the logs the moment it happens again.
+  if (sources.length === 0) {
+    console.warn(`[perplexity] ${model} answered with no sources; response keys: ${Object.keys(answer.data).join(",")}`);
+  }
+  return { text: answer.text, tokens: answer.tokens, sources };
 }
 
 // Prompt shape is the single biggest lever on whether a run measures anything.

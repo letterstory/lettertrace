@@ -213,9 +213,8 @@ describe("recordLlmCall through lib/llm", () => {
         }
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: "An answer." }, finish_reason: "stop" }],
-            search_results: [],
-            usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: { total_cost: 0.0061 } },
+            output: [{ type: "message", content: [{ type: "output_text", text: "An answer." }] }],
+            usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30, cost: { total_cost: 0.0061 } },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
