@@ -42,7 +42,7 @@ export default function BlogLayout({ children }: { children: React.ReactNode }) 
             <Link href="/terms" className="transition hover:text-ink">
               Terms
             </Link>
-            <Link href="https://agents.lettertrace.com" className="transition hover:text-ink">
+            <Link href="/llms.txt" className="transition hover:text-ink">
               For AI agents
             </Link>
           </p>
