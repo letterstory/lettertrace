@@ -76,7 +76,9 @@ const SEARCH_USES_PER_ANSWER = 5;
 const MICROS_PER_USD = 1_000_000;
 
 function envNumber(name: string, fallback: number): number {
-  const raw = Number(process.env[name]);
+  const text = process.env[name]?.trim();
+  if (!text) return fallback;
+  const raw = Number(text);
   return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
 }
 
