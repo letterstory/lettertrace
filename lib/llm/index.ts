@@ -857,7 +857,7 @@ async function answerQuery(
   }
   // Perplexity always searches, so it ignores the project toggle entirely.
   if (opts.provider === "perplexity") {
-    return perplexityRunQuery(opts.apiKey, opts.model, opts.prompt);
+    return perplexityRunQuery(opts.apiKey, opts.model, opts.prompt, opts.deadlineMs);
   }
   if (!webSearch) {
     const res =
@@ -1948,6 +1948,7 @@ async function perplexityRunQuery(
   apiKey: string,
   model: string,
   prompt: string,
+  deadlineMs?: number,
 ): Promise<QueryResult> {
   // No webSearch branch. Perplexity is a search engine — an ungrounded Sonar
   // answer doesn't correspond to anything a real user of Perplexity ever sees,
@@ -1965,6 +1966,9 @@ async function perplexityRunQuery(
     const refused =
       err instanceof PerplexityAPIError && [400, 404, 405, 422].includes(err.status);
     if (!refused) throw err;
+    // Past the run's deadline the caller has stopped waiting (withDeadline), so
+    // a second, paid answer could never be stored: don't start it.
+    if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw err;
     console.warn(`[perplexity] Agent API refused ${model} (${err.status}); falling back to /v1/sonar: ${err.message}`);
     answer = await perplexityGenerate(apiKey, model, prompt, {
       maxTokens: ANSWER_MAX_TOKENS,

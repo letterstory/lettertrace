@@ -332,6 +332,30 @@ describe("perplexity Agent API", () => {
     warn.mockRestore();
   });
 
+  it("does not start the fallback once the run's deadline has passed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const realNow = Date.now;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        // The refusal lands after the deadline.
+        Date.now = () => realNow() + 10_000;
+        return jsonResponse({ error: { message: "unknown model" } }, 400);
+      }),
+    );
+    try {
+      await expect(
+        runQuery({ provider: "perplexity", model: "sonar", apiKey: KEY, prompt: "q", deadlineMs: realNow() + 5_000 }),
+      ).rejects.toThrow();
+      expect(calls).toBe(1);
+    } finally {
+      Date.now = realNow;
+      warn.mockRestore();
+    }
+  });
+
   it("does not fall back on a bad key", async () => {
     mockFetch(jsonResponse({ error: { message: "bad key" } }, 401));
     await expect(
