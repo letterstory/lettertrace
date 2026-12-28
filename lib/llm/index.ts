@@ -243,7 +243,7 @@ async function retryServerErrors<T>(
     } catch (err) {
       const held = isInFlightHold(err);
       const ladderMs = GATEWAY_RETRY_WAITS_MS[held ? Math.min(i, GATEWAY_RETRY_WAITS_MS.length - 1) : i];
-      const waitMs = held ? Math.max(ladderMs, retryAfterMs(err)) : ladderMs;
+      const waitMs = ladderMs === undefined ? undefined : Math.max(ladderMs, retryAfterMs(err));
       if (
         !isRetryable(err) ||
         waitMs === undefined ||
