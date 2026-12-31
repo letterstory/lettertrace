@@ -2392,6 +2392,20 @@ export async function suggestCompetitors(
   }
 }
 
+/**
+ * OpenAI reports a spent balance as a 429, the same status as going too fast,
+ * but no wait clears it. The link to its own billing or docs pages is required
+ * because routers borrow this error type for the router account's balance.
+ */
+function isOpenAIOutOfCredit(err: unknown): boolean {
+  if (!(err instanceof OpenAI.APIError) || err.status !== 429) return false;
+  // The SDK unwraps the body's `error`; openaiWebSearch passes the whole body.
+  type Detail = { type?: unknown; message?: unknown };
+  const body = err.error as (Detail & { error?: Detail }) | undefined;
+  const detail = body?.error ?? body;
+  return detail?.type === "insufficient_quota" && String(detail.message ?? "").includes("platform.openai.com");
+}
+
 export function humanError(err: unknown): string {
   // A route we should never have attempted. Already written for the user (it
   // names the router, the engine and the fix), so pass it through rather than
@@ -2404,6 +2418,9 @@ export function humanError(err: unknown): string {
   }
   if (err instanceof Anthropic.APIError || err instanceof OpenAI.APIError) {
     if (err.status === 401) return "Invalid API key.";
+    if (isOpenAIOutOfCredit(err)) {
+      return "This OpenAI account is out of credit or over its spending limit. Check Billing in the OpenAI Platform settings, then run again.";
+    }
     if (err.status === 429) return "Rate limited by the provider.";
     if (err.status === 403) return "This key lacks access to the requested model.";
     if (err.status && err.status >= 500) return "The AI provider had a temporary error. Please try again.";
