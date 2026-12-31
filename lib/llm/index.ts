@@ -2403,7 +2403,10 @@ function isOpenAIOutOfCredit(err: unknown): boolean {
   type Detail = { type?: unknown; message?: unknown };
   const body = err.error as (Detail & { error?: Detail }) | undefined;
   const detail = body?.error ?? body;
-  return detail?.type === "insufficient_quota" && String(detail.message ?? "").includes("platform.openai.com");
+  return (
+    detail?.type === "insufficient_quota" &&
+    /(?:^|\s)https:\/\/platform\.openai\.com\//.test(String(detail.message ?? ""))
+  );
 }
 
 export function humanError(err: unknown): string {
