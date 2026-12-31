@@ -367,6 +367,44 @@ describe("openai runQuery without web search — chat completions", () => {
   });
 });
 
+// Seen live 2026-12-31: a run on an own key with no credits left failed 69 of
+// 69 asks, and its owner was told only "Rate limited by the provider."
+describe("humanError for an OpenAI account out of credit", () => {
+  const outOfCredit = (message: string) => ({
+    status: 429,
+    body: { error: { message, type: "insufficient_quota", param: null, code: "credit_balance_exhausted" } },
+  });
+  const OPENAI_MESSAGE =
+    "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.";
+  const errorFrom = async (webSearch: boolean) => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const pending = runQuery({ provider: "openai", model: "gpt-4o", apiKey: KEY, prompt: "q", webSearch }).catch(
+        (e) => e,
+      );
+      await vi.runAllTimersAsync();
+      return humanError(await pending);
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it.each([true, false])("names the billing problem (webSearch: %s)", async (webSearch) => {
+    mockFetch(outOfCredit(OPENAI_MESSAGE));
+    expect(await errorFrom(webSearch)).toMatch(/^This OpenAI account is out of credit/);
+  });
+
+  it("still calls an ordinary 429 a rate limit", async () => {
+    mockFetch({ status: 429, body: { error: { message: "Rate limit reached", type: "requests" } } });
+    expect(await errorFrom(true)).toBe("Rate limited by the provider.");
+  });
+
+  it("does not blame OpenAI for a router's own balance", async () => {
+    mockFetch(outOfCredit("Your router balance is empty."));
+    expect(await errorFrom(true)).toBe("Rate limited by the provider.");
+  });
+});
+
 // Seen live 2026-12-23: a run on a small OpenRouter balance kept 3 of 22 answers.
 // OpenRouter refuses what doesn't fit beside the requests already in flight and
 // says to retry once they settle; each refusal was treated as final.
